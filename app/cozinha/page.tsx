@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import { AdminOrderActions } from "@/components/admin-order-actions";
 import {
   CheckCircle2,
   ChefHat,
   Clock3,
+  Flag,
   Loader2,
   MessageSquare,
   Send,
@@ -17,6 +20,8 @@ type QueueFilter = "todos" | "pendentes" | "parciais";
 
 type OrderItem = {
   id: string;
+  item_id: string;
+  price_at_time: number;
   quantity: number;
   items: { name: string } | { name: string }[] | null;
 };
@@ -29,6 +34,10 @@ type KitchenOrder = {
   notes: string | null;
   payment_status: string;
   status: OrderStatus;
+  admin_revision: number;
+  payment_method: string;
+  can_edit_items: boolean;
+  has_online_payment: boolean;
   status_entrega?: Record<string, number> | string | null;
   order_items: OrderItem[];
 };
@@ -68,6 +77,34 @@ export default function CozinhaPage() {
   const [error, setError] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState(() => Date.now());
   const [deliveryTrackingAvailable, setDeliveryTrackingAvailable] = useState(true);
+  const [products, setProducts] = useState<{ id: string; name: string; price: number; stock_quantity: number }[]>([]);
+  const [pendingStatus, setPendingStatus] = useState<string | null>(null);
+
+  const fetchProducts = async () => {
+    const response = await fetch("/api/caixa/itens", { cache: "no-store" });
+    const data = await response.json();
+    if (!response.ok || !Array.isArray(data)) throw new Error("Não foi possível carregar os produtos para edição.");
+    setProducts(data);
+  };
+
+  const markReady = async (order: KitchenOrder) => {
+    setPendingStatus(order.id);
+    setError(null);
+    try {
+      for (const status of order.status === "paid" ? ["preparando", "pronto"] : ["pronto"]) {
+        const response = await fetch("/api/pedidos/status", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ orderId: order.id, status }),
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.erro ?? "Não foi possível marcar o pedido como pronto.");
+      }
+      await fetchKitchenOrders();
+    } catch (err) {
+      await fetchKitchenOrders();
+      setError(err instanceof Error ? err.message : "Falha ao atualizar o pedido.");
+    } finally { setPendingStatus(null); }
+  };
 
   const fetchKitchenOrders = async () => {
     try {
@@ -99,6 +136,7 @@ export default function CozinhaPage() {
   useEffect(() => {
     const initialize = async () => {
       await fetchKitchenOrders();
+      await fetchProducts().catch((err: Error) => setError(err.message));
       setLoading(false);
     };
 
@@ -179,6 +217,9 @@ export default function CozinhaPage() {
             <p className="mt-1 text-sm font-medium text-slate-500">
               {orders.length} {orders.length === 1 ? "pedido na fila" : "pedidos na fila"}
             </p>
+            <Link href="/cozinha/painel" target="_blank" className="mt-3 inline-flex rounded-lg border border-blue-200 px-3 py-2 text-sm font-bold text-blue-700 hover:bg-blue-50">
+              Abrir painel de chamadas ↗
+            </Link>
           </div>
 
           <nav
@@ -238,7 +279,7 @@ export default function CozinhaPage() {
               <AnimatePresence initial={false}>
                 {visibleOrders.map((order) => {
                   const { deliveries, delivered, quantity } = deliveryProgress(order);
-                  const orderBusy = pendingDelivery?.orderId === order.id;
+                  const orderBusy = pendingDelivery?.orderId === order.id || pendingStatus === order.id;
                   const elapsedMinutes = Math.max(0, Math.floor((currentTime - new Date(order.created_at).getTime()) / 60000));
 
                   return (
@@ -252,14 +293,20 @@ export default function CozinhaPage() {
                       className="flex min-h-[332px] flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_2px_8px_rgba(15,23,42,0.08)]"
                     >
                       <div className="flex items-start justify-between gap-4">
-                        <div>
-                          <p className="text-4xl font-black tracking-[-0.06em] text-slate-950">#{order.order_number}</p>
-                          <p className="mt-1 truncate text-sm font-medium text-slate-500">{order.customer_name || "Cliente balcão"}</p>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-500">Pedido #{order.order_number}</p>
+                          <h3 className="mt-1 break-words text-3xl font-extrabold leading-tight tracking-tight text-slate-950">{order.customer_name || "Cliente balcão"}</h3>
+                          <p className={`mt-2 text-sm font-bold ${order.status === "pronto" ? "text-emerald-700" : "text-amber-700"}`}>{order.status === "pronto" ? "Pronto para retirada" : "Preparando"}</p>
                         </div>
+                        <div className="flex shrink-0 flex-col items-end gap-1.5">
                         <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-600">
                           <Clock3 className="h-3.5 w-3.5" aria-hidden="true" />
                           {elapsedMinutes}m
                         </span>
+                        {elapsedMinutes >= 10 && <span title={`${elapsedMinutes} minutos desde a criação do pedido`} className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold ${elapsedMinutes >= 20 ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-800"}`}>
+                          <Flag size={10} aria-hidden="true" />{elapsedMinutes >= 20 ? "Prioridade alta" : "Atenção"}
+                        </span>}
+                        </div>
                       </div>
 
                       {order.notes?.trim() && (
@@ -318,6 +365,13 @@ export default function CozinhaPage() {
                       </ul>
 
                       <div className="mt-auto pt-5">
+                        <div className="mb-3">
+                          <AdminOrderActions kitchen order={{ ...order, order_items: order.order_items.map((item) => ({ ...item, items: Array.isArray(item.items) ? item.items[0] ?? null : item.items })) }} products={products} onSaved={async () => { await fetchKitchenOrders(); await fetchProducts(); }} />
+                        </div>
+                        {order.status !== "pronto" && <button type="button" disabled={orderBusy} onClick={() => void markReady(order)} className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-sm font-extrabold text-white hover:bg-blue-800 disabled:opacity-60">
+                          {pendingStatus === order.id && <Loader2 className="h-4 w-4 animate-spin" />}
+                          Pronto — chamar cliente
+                        </button>}
                         {deliveryTrackingAvailable ? (
                           <button
                             type="button"

@@ -1,10 +1,13 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { Plus, Trash2, Download, Package, Receipt, LayoutDashboard, Search, XCircle } from "lucide-react";
+import { useState, useEffect, useRef } from "react";
+import { Plus, Trash2, Download, Package, Receipt, LayoutDashboard, Search } from "lucide-react";
 import { CommerceDashboard } from "@/components/ui/commerce-dashboard";
+import { AdminOrderActions } from "@/components/admin-order-actions";
+import { AdminProductEdit } from "@/components/admin-product-edit";
 import { AdminUsers } from "@/components/admin-users";
 import { csvCell } from "@/lib/csv";
+import { businessDate, shiftDate, BUSINESS_TIME_ZONE } from "@/lib/business-date";
 import { motion, useReducedMotion } from "motion/react";
 
 export default function AdminPage() {
@@ -20,25 +23,24 @@ export default function AdminPage() {
   const [paymentFilter, setPaymentFilter] = useState("todos");
   const [statusFilter, setStatusFilter] = useState("todos");
   const [searchTerm, setSearchTerm] = useState("");
+  const [orderNotice, setOrderNotice] = useState("");
   const [period, setPeriod] = useState("hoje");
+  const orderRequest = useRef(0);
 
   useEffect(() => {
     fetchItems();
     fetchOrders();
   }, []);
 
-  useEffect(() => { fetchOrders(); }, [dateFrom, dateTo, paymentFilter]);
+  useEffect(() => { fetchOrders(); }, [dateFrom, dateTo, paymentFilter, period]);
 
   function choosePeriod(nextPeriod: string) {
     setPeriod(nextPeriod);
-    const now = new Date();
-    const format = (date: Date) => date.toISOString().slice(0, 10);
+    const now = businessDate();
     if (nextPeriod === "todas") { setDateFrom(""); setDateTo(""); return; }
-    const start = new Date(now);
-    if (nextPeriod === "ontem") { start.setDate(now.getDate() - 1); setDateFrom(format(start)); setDateTo(format(start)); return; }
-    if (nextPeriod === "7dias") start.setDate(now.getDate() - 6);
-    if (nextPeriod === "30dias") start.setDate(now.getDate() - 29);
-    setDateFrom(format(start)); setDateTo(format(now));
+    if (nextPeriod === "ontem") { const yesterday = shiftDate(now, -1); setDateFrom(yesterday); setDateTo(yesterday); return; }
+    const start = shiftDate(now, nextPeriod === "7dias" ? -6 : nextPeriod === "30dias" ? -29 : 0);
+    setDateFrom(start); setDateTo(now);
   }
 
   async function fetchItems() {
@@ -48,12 +50,15 @@ export default function AdminPage() {
   }
 
   async function fetchOrders() {
+    const requestId = ++orderRequest.current;
     const params = new URLSearchParams();
+    if (period === "todas") params.set("all", "true");
     if (dateFrom) params.set("from", dateFrom);
     if (dateTo) params.set("to", dateTo);
     if (paymentFilter !== "todos") params.set("paymentMethod", paymentFilter);
     const response = await fetch(`/api/admin/pedidos?${params.toString()}`);
     const data = await response.json().catch(() => []);
+    if (requestId !== orderRequest.current) return;
 
     if (response.ok && Array.isArray(data)) {
       setOrders(data);
@@ -93,27 +98,6 @@ export default function AdminPage() {
     }
   }
 
-  // CANCELAR PEDIDO — devolve estoque via API
-  async function handleCancelOrder(id: string) {
-    if (!confirm("🚨 Tem certeza que deseja CANCELAR este pedido? O estoque será devolvido.")) return;
-    
-    try {
-      const res = await fetch('/api/cancelar-pedido', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ orderId: id }),
-      }).then(r => r.json());
-
-      if (res.erro) throw new Error(res.erro);
-
-      alert('✅ Pedido cancelado e estoque devolvido!');
-      fetchOrders();
-      fetchItems();
-    } catch (e: any) {
-      alert('Erro: ' + (e.message || 'Falha ao cancelar'));
-    }
-  }
-
   function exportToCSV() {
     if (orders.length === 0) return alert("Não há vendas para exportar.");
     
@@ -124,8 +108,8 @@ export default function AdminPage() {
       return [
         order.order_number,
         order.customer_name || "Anônimo",
-        data.toLocaleDateString(),
-        data.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        data.toLocaleDateString("pt-BR", { timeZone: BUSINESS_TIME_ZONE }),
+        data.toLocaleTimeString("pt-BR", { hour: '2-digit', minute: '2-digit', timeZone: BUSINESS_TIME_ZONE }),
         order.payment_method.toUpperCase(),
         Number(order.total_amount).toFixed(2).replace(".", ","),
         itensFormatados
@@ -225,9 +209,12 @@ export default function AdminPage() {
                       </span>
                     </div>
                   </div>
+                  <div className="flex items-center gap-1">
+                  <AdminProductEdit product={item} onSaved={fetchItems} />
                   <button onClick={() => handleDeleteItem(item.id)} className="text-slate-400 hover:text-rose-500 transition-colors p-2 bg-white rounded-full shadow-sm border border-slate-100" title="Apagar item">
                     <Trash2 size={18} />
                   </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -274,6 +261,7 @@ export default function AdminPage() {
               </div>
             </section>
 
+            {orderNotice && <p role="status" className="mb-4 rounded-xl bg-emerald-50 p-3 text-sm font-semibold text-emerald-800">{orderNotice}</p>}
             {filteredOrders.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-20 text-slate-400">
                 <Receipt size={48} className="opacity-20 mb-4" />
@@ -319,17 +307,10 @@ export default function AdminPage() {
                           R$ {Number(order.total_amount).toFixed(2)}
                         </td>
                         <td className="py-4 px-4 text-center">
-                          <div className="flex items-center justify-center gap-1">
-                            {order.status !== 'cancelado' && (
-                              <button 
-                                onClick={() => handleCancelOrder(order.id)}
-                                className="text-slate-400 hover:text-amber-500 transition-colors p-2 bg-white rounded-full shadow-sm border border-slate-100"
-                                title="Cancelar pedido e devolver estoque"
-                              >
-                                <XCircle size={18} />
-                              </button>
-                            )}
-                          </div>
+                          <AdminOrderActions order={order} products={items} onSaved={async (message) => {
+                            setOrderNotice(message);
+                            await Promise.all([fetchOrders(), fetchItems()]);
+                          }} />
                         </td>
                       </tr>
                     ))}

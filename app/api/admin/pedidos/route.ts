@@ -1,4 +1,6 @@
+import { mutateOrder } from "@/lib/server/order-mutation";
 import { NextRequest, NextResponse } from "next/server";
+import { businessDate, businessDayStart, shiftDate } from "@/lib/business-date";
 import { requireStaff } from "@/lib/server/request-auth";
 import { supabaseAdmin } from "@/lib/server/supabase-admin";
 import { rejectRateLimitedRequest } from "@/lib/server/request-security";
@@ -19,14 +21,24 @@ export async function GET(request: NextRequest) {
   }
   let query = supabaseAdmin
     .from("orders")
-    .select("id, order_number, customer_name, created_at, payment_method, status, status_pagamento, total_amount, order_items(quantity, items(name))")
+    .select("id, order_number, customer_name, notes, admin_revision, status_entrega, mercado_pago_order_id, created_at, payment_method, status, status_pagamento, total_amount, payments(id), order_items(id, item_id, quantity, price_at_time, items(name))")
+    .is("deleted_at", null)
     .order("created_at", { ascending: false });
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  query = query.gte("created_at", dateFrom ? new Date(`${dateFrom}T00:00:00`).toISOString() : today.toISOString());
-  if (dateTo) query = query.lte("created_at", new Date(`${dateTo}T23:59:59`).toISOString());
+  if (dateFrom) query = query.gte("created_at", businessDayStart(dateFrom));
+  else if (!dateTo && searchParams.get("all") !== "true") query = query.gte("created_at", businessDayStart(businessDate()));
+  if (dateTo) query = query.lt("created_at", businessDayStart(shiftDate(dateTo, 1)));
   if (["dinheiro", "pix", "cartao"].includes(paymentMethod ?? "")) query = query.eq("payment_method", paymentMethod);
   const { data, error } = await query;
   if (error) return NextResponse.json({ erro: "Não foi possível carregar as vendas" }, { status: 500 });
-  return NextResponse.json(data ?? [], { headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json((data ?? []).map(({ payments, mercado_pago_order_id, ...order }) => ({
+    ...order,
+    can_edit_items: ["paid", "pendente", "preparando", "pronto"].includes(order.status)
+      && !mercado_pago_order_id && payments.length === 0
+      && !Object.values(order.status_entrega ?? {}).some((quantity) => Number(quantity) > 0),
+    has_online_payment: payments.length > 0 || Boolean(mercado_pago_order_id),
+  })), { headers: { "Cache-Control": "no-store" } });
 }
+
+
+export async function PATCH(request: NextRequest) { return mutateOrder(request, "edit"); }
+export async function DELETE(request: NextRequest) { return mutateOrder(request, "delete"); }

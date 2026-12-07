@@ -1,3 +1,4 @@
+import { mutateOrder } from "@/lib/server/order-mutation";
 import { NextRequest, NextResponse } from "next/server";
 import { requireStaff } from "@/lib/server/request-auth";
 import { supabaseAdmin } from "@/lib/server/supabase-admin";
@@ -14,10 +15,11 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ erro: "Conta sem permissão para a cozinha" }, { status: 403 });
   }
 
-  const baseFields = "id, order_number, customer_name, created_at, notes, payment_status, status, order_items(id, quantity, items(name))";
+  const baseFields = "id, order_number, customer_name, created_at, notes, payment_status, status, admin_revision, payment_method, mercado_pago_order_id, payments(id), order_items(id, item_id, price_at_time, quantity, items(name))";
   const loadOrders = (fields: string) => supabaseAdmin
     .from("orders")
     .select(fields)
+    .is("deleted_at", null)
     .in("status", ["paid", "preparando", "pronto"])
     .eq("payment_status", "approved")
     .order("created_at", { ascending: true });
@@ -30,5 +32,13 @@ export async function GET(request: NextRequest) {
     console.error("Falha ao consultar pedidos da cozinha", { code: error.code, message: error.message });
     return NextResponse.json({ erro: "Não foi possível carregar os pedidos", codigo: error.code }, { status: 500 });
   }
-  return NextResponse.json(data ?? [], { headers: { "Cache-Control": "no-store" } });
+  const orders = (data ?? []) as unknown as Array<Record<string, unknown> & { payments: { id: string }[]; mercado_pago_order_id: string | null; status_entrega?: Record<string, number> }>;
+  return NextResponse.json(orders.map(({ payments, mercado_pago_order_id, ...order }) => ({
+    ...order,
+    has_online_payment: Boolean(mercado_pago_order_id) || payments.length > 0,
+    can_edit_items: !mercado_pago_order_id && payments.length === 0
+      && !Object.values(order.status_entrega ?? {}).some((quantity) => Number(quantity) > 0),
+  })), { headers: { "Cache-Control": "no-store" } });
 }
+
+export async function PATCH(request: NextRequest) { return mutateOrder(request, "edit", true); }

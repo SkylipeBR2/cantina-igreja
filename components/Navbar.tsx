@@ -17,7 +17,7 @@ export default function Navbar() {
     return () => controller.abort();
   }, [pathname]);
 
-  if (pathname === "/login" || pathname === "/" || pathname === "/totem") return null;
+  if (pathname === "/login" || pathname === "/" || pathname === "/totem" || pathname === "/cozinha/painel") return null;
 
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });

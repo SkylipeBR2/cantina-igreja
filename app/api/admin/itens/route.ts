@@ -58,12 +58,17 @@ export async function PATCH(request: NextRequest) {
   const staff = await requireAdmin(request);
   if (!staff) return NextResponse.json({ erro: "Acesso não autorizado" }, { status: 401 });
   try {
-    const { id, name, price, stockQuantity } = await readJsonBody<{ id?: unknown; name?: unknown; price?: unknown; stockQuantity?: unknown }>(request);
+    const { id, name, price, stockQuantity, previous } = await readJsonBody<{ id?: unknown; name?: unknown; price?: unknown; stockQuantity?: unknown; previous?: { name?: unknown; price?: unknown; stockQuantity?: unknown } }>(request);
     if (!isUuid(id) || typeof name !== "string" || !name.trim() || name.length > 120 || !Number.isFinite(price) || Number(price) <= 0 || Number(price) > 100_000 || !Number.isInteger(stockQuantity) || Number(stockQuantity) < 0 || Number(stockQuantity) > 100_000) {
       return NextResponse.json({ erro: "Dados do item inválidos" }, { status: 400 });
     }
-    const { error } = await supabaseAdmin.from("items").update({ name: name.trim(), price, stock_quantity: stockQuantity }).eq("id", id);
+    if (!previous || typeof previous.name !== "string" || !Number.isFinite(previous.price) || !Number.isInteger(previous.stockQuantity)) {
+      return NextResponse.json({ erro: "Reabra o produto para carregar os dados atuais" }, { status: 400 });
+    }
+    const { data, error } = await supabaseAdmin.from("items").update({ name: name.trim(), price, stock_quantity: stockQuantity })
+      .eq("id", id).eq("name", previous.name).eq("price", previous.price).eq("stock_quantity", previous.stockQuantity).select("id");
     if (error) return NextResponse.json({ erro: "Não foi possível atualizar o item" }, { status: 409 });
+    if (!data?.length) return NextResponse.json({ erro: "O produto ou estoque mudou. Atualize a página e reabra o produto antes de salvar." }, { status: 409 });
     return NextResponse.json({ sucesso: true });
   } catch { return NextResponse.json({ erro: "Dados do item inválidos" }, { status: 400 }); }
 }
